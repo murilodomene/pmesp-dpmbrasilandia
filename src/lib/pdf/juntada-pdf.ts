@@ -10,13 +10,15 @@ export interface PeticaoParaJuntar {
   bytes: ArrayBuffer;
   /** Tarja do topo, ex.: "PETIÇÃO 01 — juntada pelo denunciante em 20/10/2026". */
   tarja: string;
+  /** Mesma chave da reserva de páginas (id do registro). */
+  chave?: string;
 }
 
 const MM = 72 / 25.4;
 
 export async function juntarPeticoes(
   autos: ArrayBuffer,
-  reservas: Array<{ aposPagina: number; paginas: number }>,
+  reservas: Array<{ aposPagina: number; paginas: number; chave?: string }>,
   peticoes: PeticaoParaJuntar[],
   rodape: string,
   emblemaPng?: ArrayBuffer,
@@ -31,7 +33,7 @@ export async function juntarPeticoes(
   // Insere de trás para frente para não deslocar os índices das reservas.
   const ordem = reservas.map((r, i) => ({ ...r, i })).sort((a, b) => b.aposPagina - a.aposPagina);
   for (const r of ordem) {
-    const pt = peticoes[r.i];
+    const pt = r.chave ? peticoes.find((p) => p.chave === r.chave) : peticoes[r.i];
     if (!pt) continue;
     let embutidas: Awaited<ReturnType<typeof doc.embedPages>>;
     try {

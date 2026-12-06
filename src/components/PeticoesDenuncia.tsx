@@ -30,6 +30,7 @@ function Situacao({ p }: { p: Peticao }) {
       </span>
     );
   }
+  if (!p.expira_em) return null;
   const dias = Math.ceil((new Date(p.expira_em).getTime() - Date.now()) / DIA);
   const cor =
     dias <= 7
@@ -64,7 +65,7 @@ export function PeticoesDenuncia({ denunciaId }: { denunciaId: string }) {
     }
   }
 
-  const lista = q.data ?? [];
+  const lista = (q.data ?? []).filter((p) => p.origem !== "interno");
   if (!lista.length) return null;
 
   return (
@@ -142,7 +143,8 @@ export function usePeticoesExport(denunciaId: string) {
   const abrir = useServerFn(abrirPeticao);
   const [juntar, setJuntar] = useState(true);
   const lista = q.data ?? [];
-  const disponiveis = lista.filter((p) => !p.removido_em);
+  // A caixa "Juntar petições" vale só para os PDFs do denunciante.
+  const disponiveis = lista.filter((p) => !p.removido_em && p.origem !== "interno");
   const paginas = disponiveis.reduce((s, p) => s + (p.paginas ?? 0), 0);
   return {
     lista,

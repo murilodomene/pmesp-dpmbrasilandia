@@ -120,9 +120,15 @@ async function removerArquivos(sb: any, paths: string[]): Promise<void> {
 export async function expurgar(
   todas: boolean,
   porNome: string | null,
+  incluirInternos = false,
 ): Promise<{ removidos: number; abandonados: number }> {
   const sb = await admin();
-  let q = sb.from("denuncia_peticoes").select("id, path").is("removido_em", null);
+  // Só as petições do denunciante expiram; os documentos da equipe ficam.
+  let q = sb
+    .from("denuncia_peticoes")
+    .select("id, path")
+    .eq("origem", "denunciante")
+    .is("removido_em", null);
   if (!todas) q = q.lte("expira_em", new Date().toISOString());
   const { data: vencidas, error } = await q.limit(1000);
   if (error) throw erroPeticoes(error);
@@ -156,8 +162,11 @@ export async function expurgar(
     );
 
   // "Limpar todos": apaga também o que sobrou de processos já excluídos.
+  // Os documentos juntados pela equipe (pasta "interno") só saem junto com os processos.
   if (todas) {
-    const resto = (await arquivosNaPasta(sb, "")).map((a) => a.path);
+    const resto = (await arquivosNaPasta(sb, ""))
+      .map((a) => a.path)
+      .filter((p) => incluirInternos || !p.includes("/interno/"));
     if (resto.length) await removerArquivos(sb, resto);
   }
   return { removidos: lista.length, abandonados: entrada.length };
@@ -166,7 +175,7 @@ export async function expurgar(
 /** Uso interno: apaga todos os arquivos (ex.: quando a Manutenção limpa os processos). */
 export async function apagarTodosOsPdfsDeDenunciantes(): Promise<void> {
   try {
-    await expurgar(true, "Limpeza dos processos (Manutenção)");
+    await expurgar(true, "Limpeza dos processos (Manutenção)", true);
   } catch (e) {
     if (!naoInstalado(e as { message?: string })) throw e;
   }
@@ -177,4 +186,37 @@ export async function apagarPdfsDaDenuncia(denunciaId: string): Promise<void> {
   const sb = await admin();
   const arquivos = (await arquivosNaPasta(sb, denunciaId)).map((a) => a.path);
   if (arquivos.length) await removerArquivos(sb, arquivos);
+}
+
+/** Confere o arquivo enviado pela equipe: existe, tamanho e conteúdo do tipo certo. */
+export async function conferirDocumentoInterno(
+  path: string,
+  tipo: "pdf" | "transcript",
+): Promise<number> {
+  const sb = await admin();
+  const { data: blob, error } = await sb.storage.from(BUCKET_PETICOES).download(path);
+  if (error || !blob) throw new Error("O arquivo não chegou ao servidor. Tente enviar de novo.");
+  const ok =
+    blob.size <= PETICOES_MAX_BYTES &&
+    (tipo === "pdf"
+      ? (await textoParcial(blob, 1024)).includes("%PDF-")
+      : /<discord-message\b/i.test(await textoParcial(blob, 400_000)));
+  if (!ok) {
+    await sb.storage.from(BUCKET_PETICOES).remove([path]);
+    throw new Error(
+      tipo === "pdf"
+        ? "Arquivo recusado: não é um PDF válido ou passa de 10 MB."
+        : "Arquivo recusado: não parece um transcript de ticket do Discord.",
+    );
+  }
+  return blob.size as number;
+}
+
+async function textoParcial(blob: Blob, bytes: number): Promise<string> {
+  return new TextDecoder("latin1").decode(new Uint8Array(await blob.slice(0, bytes).arrayBuffer()));
+}
+
+export async function apagarArquivo(path: string): Promise<void> {
+  const sb = await admin();
+  await sb.storage.from(BUCKET_PETICOES).remove([path]);
 }

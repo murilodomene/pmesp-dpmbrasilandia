@@ -3,6 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { isInternalRole } from "@/lib/access-roles";
+import type { TranscricaoTicket } from "@/lib/transcript-discord";
 
 /**
  * Petições em PDF enviadas pelo denunciante (petições de advogado,
@@ -25,9 +26,16 @@ export interface Peticao {
   tamanho: number;
   paginas: number | null;
   enviado_em: string;
-  expira_em: string;
+  /** Nulo nos documentos juntados pela equipe (guardados sem prazo). */
+  expira_em: string | null;
   removido_em: string | null;
   removido_por_nome: string | null;
+  /** "interno": juntado pela equipe (PDF ou transcript de ticket). */
+  origem?: "denunciante" | "interno";
+  tipo?: "pdf" | "transcript";
+  enviado_por_nome?: string | null;
+  movimento_id?: string | null;
+  transcricao?: TranscricaoTicket | null;
 }
 
 /** PDF já enviado ao espaço temporário, aguardando o envio da denúncia. */
@@ -45,7 +53,9 @@ export function naoInstalado(error: { message?: string; code?: string } | null):
     error?.code === "PGRST205" ||
     error?.code === "PGRST202" ||
     /bucket not found/i.test(msg) ||
-    (/denuncia_peticoes|peticoes_pode_limpar/i.test(msg) &&
+    (/denuncia_peticoes|peticoes_pode_limpar|documento_interno|documento_pode_juntar|origem/i.test(
+      msg,
+    ) &&
       /does not exist|could not find|schema cache/i.test(msg))
   );
 }
@@ -53,7 +63,7 @@ export function naoInstalado(error: { message?: string; code?: string } | null):
 export function erroPeticoes(error: { message?: string; code?: string } | null): Error {
   if (naoInstalado(error)) {
     return new Error(
-      "O envio de PDFs ainda não foi instalado no banco deste site (falta rodar o script SQL).",
+      "Esta função de documentos ainda não foi instalada no banco deste site (falta rodar o script SQL).",
     );
   }
   return new Error(error?.message ?? "Falha ao processar o PDF.");
@@ -122,9 +132,11 @@ export const abrirPeticao = createServerFn({ method: "POST" })
     if (!p) throw new Error("Petição não encontrada.");
     if (p.removido_em) throw new Error("Este PDF já foi expurgado do sistema (prazo de 30 dias).");
     const sb = await (await import("@/lib/peticoes.server")).admin();
+    // Transcript (.html) nunca é aberto no navegador a partir do armazenamento: só baixado.
+    const baixar = data.baixar || /\.html?$/i.test(p.path);
     const { data: signed, error: e2 } = await sb.storage
       .from(BUCKET_PETICOES)
-      .createSignedUrl(p.path, 60 * 60, data.baixar ? { download: p.nome } : undefined);
+      .createSignedUrl(p.path, 60 * 60, baixar ? { download: p.nome } : undefined);
     if (e2 || !signed) throw new Error(e2?.message ?? "Não foi possível abrir o PDF.");
     return { url: signed.signedUrl as string, nome: p.nome as string };
   });
@@ -177,12 +189,13 @@ export const resumoPeticoes = createServerFn({ method: "GET" })
     const { data, error } = await sb
       .from("denuncia_peticoes")
       .select("tamanho, expira_em")
+      .eq("origem", "denunciante")
       .is("removido_em", null)
       .limit(10000);
     if (error) throw erroPeticoes(error);
     const agora = Date.now();
-    const lista = (data ?? []) as Array<{ tamanho: number; expira_em: string }>;
-    const vencidas = lista.filter((p) => new Date(p.expira_em).getTime() <= agora);
+    const lista = (data ?? []) as Array<{ tamanho: number; expira_em: string | null }>;
+    const vencidas = lista.filter((p) => p.expira_em && new Date(p.expira_em).getTime() <= agora);
     const limite = agora - 24 * 60 * 60 * 1000;
     const entrada = await srv.arquivosNaPasta(sb, "entrada");
     return {
@@ -217,4 +230,144 @@ export const limparPeticoes = createServerFn({ method: "POST" })
       .maybeSingle();
     const { expurgar } = await import("@/lib/peticoes.server");
     return expurgar(data.modo === "todas", (perfil?.nome as string | undefined) ?? "Cúpula");
+  });
+
+/* ------------ documentos juntados pela equipe ------------ */
+
+const tipoDocumento = z.enum(["pdf", "transcript"]);
+
+/** Endereço de envio de uso único para um PDF ou transcript da equipe. */
+export const prepararDocumentoInterno = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        denuncia_id: z.string().uuid(),
+        tipo: tipoDocumento,
+        tamanho: z
+          .number()
+          .int()
+          .min(1, "Arquivo vazio.")
+          .max(PETICOES_MAX_BYTES, "O arquivo pode ter no máximo 10 MB."),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { data: pode, error } = await (context.supabase as any).rpc("documento_pode_juntar");
+    if (error) throw erroPeticoes(error);
+    if (!pode) throw new Error("Só a equipe interna pode juntar documentos.");
+    const sb = await (await import("@/lib/peticoes.server")).admin();
+    const ext = data.tipo === "pdf" ? "pdf" : "html";
+    const path = `${data.denuncia_id}/interno/${crypto.randomUUID()}.${ext}`;
+    const { data: r, error: e2 } = await sb.storage
+      .from(BUCKET_PETICOES)
+      .createSignedUploadUrl(path);
+    if (e2 || !r) throw erroPeticoes(e2);
+    return { path, token: r.token as string, bucket: BUCKET_PETICOES };
+  });
+
+const transcricaoSchema = z.object({
+  servidor: z.string().max(300).nullable(),
+  canal: z.string().max(300).nullable(),
+  mensagens: z
+    .array(
+      z.object({
+        autor: z.string().max(300),
+        cargo: z.string().max(300).nullable(),
+        bot: z.boolean(),
+        data: z.string().max(60).nullable(),
+        texto: z.string().max(20000),
+        resposta: z.object({ autor: z.string().max(300), trecho: z.string().max(400) }).nullable(),
+        embeds: z
+          .array(
+            z.object({
+              titulo: z.string().max(1000).nullable(),
+              descricao: z.string().max(10000).nullable(),
+              campos: z
+                .array(z.object({ nome: z.string().max(500), valor: z.string().max(2000) }))
+                .max(50),
+            }),
+          )
+          .max(20),
+        sistema: z.boolean(),
+      }),
+    )
+    .min(1, "O transcript não tem mensagens.")
+    .max(5000),
+});
+
+/** Registra o documento enviado: confere o arquivo e lança o evento de juntada. */
+export const juntarDocumentoInterno = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        denuncia_id: z.string().uuid(),
+        path: z.string().max(300),
+        nome: z.string().trim().min(1).max(200),
+        tipo: tipoDocumento,
+        paginas: z.number().int().min(0).max(5000).optional().nullable(),
+        transcricao: transcricaoSchema.optional().nullable(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const ext = data.tipo === "pdf" ? "pdf" : "html";
+    const prefixo = `${data.denuncia_id}/interno/`;
+    if (
+      !data.path.startsWith(prefixo) ||
+      !new RegExp(`^[0-9a-f-]{36}\\.${ext}$`, "i").test(data.path.slice(prefixo.length))
+    ) {
+      throw new Error("Arquivo inválido.");
+    }
+    if (data.tipo === "transcript" && !data.transcricao) {
+      throw new Error("Não foi possível ler o transcript.");
+    }
+    const srv = await import("@/lib/peticoes.server");
+    const tamanho = await srv.conferirDocumentoInterno(data.path, data.tipo);
+    const t = data.transcricao;
+    const n = t ? t.mensagens.filter((m) => !m.sistema).length : 0;
+    const descricao =
+      data.tipo === "transcript" && t
+        ? `Juntado aos autos o transcript do ticket "#${t.canal ?? data.nome}" (Discord), com ${n} mensage${n === 1 ? "m" : "ns"}.`
+        : `Juntado aos autos o documento "${data.nome}"${data.paginas ? `, com ${data.paginas} página${data.paginas === 1 ? "" : "s"}` : ""}.`;
+    const { data: id, error } = await (context.supabase as any).rpc("juntar_documento_interno", {
+      _denuncia_id: data.denuncia_id,
+      _path: data.path,
+      _nome: data.nome,
+      _tipo: data.tipo,
+      _tamanho: tamanho,
+      _paginas: data.paginas ?? null,
+      _transcricao: data.tipo === "transcript" ? t : null,
+      _descricao: descricao,
+    });
+    if (error) {
+      await srv.apagarArquivo(data.path).catch(() => undefined);
+      throw erroPeticoes(error);
+    }
+    return { id: id as string };
+  });
+
+/** Remove um documento juntado pela equipe (só a cúpula; motivo obrigatório). */
+export const removerDocumentoInterno = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        id: z.string().uuid(),
+        motivo: z.string().trim().min(5, "Informe o motivo da remoção.").max(1000),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const { data: path, error } = await (context.supabase as any).rpc("remover_documento_interno", {
+      _id: data.id,
+      _motivo: data.motivo,
+    });
+    if (error) throw erroPeticoes(error);
+    if (path) {
+      const srv = await import("@/lib/peticoes.server");
+      await srv.apagarArquivo(String(path)).catch((e) => console.error("[documentos] arquivo", e));
+    }
+    return { ok: true };
   });

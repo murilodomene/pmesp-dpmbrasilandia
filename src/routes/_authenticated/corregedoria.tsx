@@ -70,6 +70,7 @@ import { getOficio } from "@/lib/oficios.functions";
 import { pdfDoOficio } from "@/lib/pdf/oficio-pdf";
 import { listTacs } from "@/lib/tac.functions";
 import { pdfDoTac } from "@/lib/tac-pdf-dados";
+import { DocumentosInternos } from "@/components/DocumentosInternos";
 import { JuntarPeticoesCheckbox, PeticoesDenuncia, usePeticoesExport } from "@/components/PeticoesDenuncia";
 import { faxinaPeticoes } from "@/lib/peticoes.functions";
 import { TarjasManager, TarjasStrip, type CorTarja } from "@/components/Tarja";
@@ -1283,6 +1284,8 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
         </details>
         <PeticoesDenuncia denunciaId={id} />
       </div>
+
+      {isInternalRole(cargo) && <DocumentosInternos denunciaId={id} cargo={cargo} />}
 
       {/* Oitivas */}
       <div className="surface p-5">

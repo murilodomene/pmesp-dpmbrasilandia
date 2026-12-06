@@ -239,15 +239,19 @@ export const lancarMovimento = createServerFn({ method: "POST" })
       }
     }
     const anexos = data.anexos ?? [];
-    const { error } = await context.supabase.from("movimentos").insert({
-      denuncia_id: data.denuncia_id,
-      especie: data.especie,
-      teor: data.teor,
-      anexos: anexos as never,
-      ...p,
-    });
+    const { data: mov, error } = await context.supabase
+      .from("movimentos")
+      .insert({
+        denuncia_id: data.denuncia_id,
+        especie: data.especie,
+        teor: data.teor,
+        anexos: anexos as never,
+        ...p,
+      })
+      .select("id")
+      .single();
     if (error) throw new Error(error.message);
-    return { ok: true };
+    return { ok: true, id: (mov as { id: string } | null)?.id ?? null };
   });
 
 // URL assinada temporária (60 min) para abrir um anexo (imagem-prova).

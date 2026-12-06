@@ -172,7 +172,7 @@ O referido é verdade e dou fé.`,
     {
       id: "sumaria",
       nome: "Certidão - Sumária",
-      texto: `**CERTIFICO** e **DOU FÉ** que, na data de hoje, foi juntada aos autos do {PROCEDIMENTO} a defesa apresentada por {DENUNCIADO}, recebida por meio de ticket de atendimento da Corregedoria na plataforma Discord, cuja transcrição integral consta do Evento nº [XX].
+      texto: `**CERTIFICO** e **DOU FÉ** que, na data de hoje, foi juntada aos autos do {PROCEDIMENTO} a defesa apresentada por {DENUNCIADO}, recebida por meio de ticket de atendimento da Corregedoria na plataforma Discord, cuja transcrição integral segue anexa a esta certidão.
 
 **CERTIFICO**, ainda, que a defesa foi colhida por essa via por tratar-se de procedimento sumário, nos termos do art. 12-A do Regulamento Disciplinar da Polícia Militar (RDPM), assegurados ao militar o contraditório e a ampla defesa.
 

@@ -4,7 +4,7 @@ import { ROLE_LABELS as ROTULOS_CARGO, isInternalRole } from "@/lib/access-roles
 import { NumeroProcedimento } from "@/components/NumeroProcedimento";
 import { InstaurarProcedimentoBotao, CARGOS_INSTAURACAO } from "@/components/InstaurarProcedimentoDialog";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { z } from "zod";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -55,7 +55,7 @@ import { OPMS } from "@/lib/personnel-options";
 
 
 import { getSessionInfo } from "@/lib/usuarios.functions";
-import { Gavel, FileText, Scale, ExternalLink, X, Users, Pencil, Stamp, Eye, Trash2, Download, ShieldCheck, Bell, MessageSquare, Copy, Mic, Plus, Search, Lock, ScrollText, ChevronRight, Send, UserRound, Mail, Handshake } from "lucide-react";
+import { Gavel, FileText, Scale, ExternalLink, X, Users, Pencil, Stamp, Eye, Trash2, Download, ShieldCheck, Bell, MessageSquare, Copy, Mic, Plus, Search, Lock, ScrollText, ChevronRight, Send, UserRound, Mail, Handshake, Loader2, Paperclip } from "lucide-react";
 import { aplicarModelo, modelosDe } from "@/lib/modelos-ato";
 import { montarTeorAto } from "@/lib/teor-ato";
 import { DocumentTemplate, exportDocumentToPdf, useDocumentRef } from "@/components/DocumentTemplate";
@@ -70,6 +70,14 @@ import { getOficio } from "@/lib/oficios.functions";
 import { pdfDoOficio } from "@/lib/pdf/oficio-pdf";
 import { listTacs } from "@/lib/tac.functions";
 import { pdfDoTac } from "@/lib/tac-pdf-dados";
+import {
+  enviarArquivoDocumento,
+  lerArquivoDocumento,
+  registrarDocumento,
+  resumoDocumento,
+  type DocumentoLido,
+} from "@/lib/documentos-internos";
+import { juntarDocumentoInterno, prepararDocumentoInterno } from "@/lib/peticoes.functions";
 import { DocumentosInternos } from "@/components/DocumentosInternos";
 import { JuntarPeticoesCheckbox, PeticoesDenuncia, usePeticoesExport } from "@/components/PeticoesDenuncia";
 import { faxinaPeticoes } from "@/lib/peticoes.functions";
@@ -574,6 +582,12 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
   >(null);
 
   const lancarFn = useServerFn(lancarMovimento);
+  const prepararDocFn = useServerFn(prepararDocumentoInterno);
+  const juntarDocFn = useServerFn(juntarDocumentoInterno);
+  // Documento (PDF ou transcript do ticket) juntado com a certidão.
+  const [docCertidao, setDocCertidao] = useState<DocumentoLido | null>(null);
+  const [lendoDoc, setLendoDoc] = useState(false);
+  const docCertidaoRef = useRef<HTMLInputElement>(null);
   const [especie, setEspecie] = useState<(typeof ESPECIES)[number]["v"] | null>(null);
   const [ataDepoente, setAtaDepoente] = useState("");
   const [teor, setTeor] = useState("");
@@ -662,14 +676,30 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
   }
 
   const mLancar = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!especie) throw new Error("Selecione uma espécie.");
       const teorFinal = montarTeorFinal();
-      return lancarFn({
+      const doc = especie === "certidao" ? docCertidao : null;
+      // Envia o arquivo antes; só registra a juntada depois que a certidão existir.
+      const path = doc ? await enviarArquivoDocumento(doc, id, prepararDocFn) : null;
+      const r = await lancarFn({
         data: { denuncia_id: id, especie, teor: teorFinal, anexos: anexosDoAto() },
       });
+      if (doc && path) {
+        try {
+          if (!r.id) throw new Error("certidão sem identificação");
+          await registrarDocumento(doc, id, path, juntarDocFn, r.id);
+        } catch (e) {
+          toast.error(
+            `A certidão foi lançada, mas o documento não foi juntado (${e instanceof Error ? e.message : "erro"}). Junte-o pelo quadro "Documentos juntados pela Corregedoria".`,
+          );
+        }
+      }
+      return r;
     },
     onSuccess: () => {
+      setDocCertidao(null);
+      qc.invalidateQueries({ queryKey: ["peticoes", id] });
       setTeor("");
       setAnexos([]);
       setAtaDepoente("");
@@ -803,6 +833,7 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
     setEspecie(null);
     setTeor("");
     setAnexos([]);
+    setDocCertidao(null);
     setAtaDepoente("");
     setModeloId("");
   }
@@ -1285,7 +1316,13 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
         <PeticoesDenuncia denunciaId={id} />
       </div>
 
-      {isInternalRole(cargo) && <DocumentosInternos denunciaId={id} cargo={cargo} />}
+      {isInternalRole(cargo) && (
+        <DocumentosInternos
+          denunciaId={id}
+          cargo={cargo}
+          movimentos={(data?.movimentos ?? []) as Array<{ id: string; especie: string; criado_em: string }>}
+        />
+      )}
 
       {/* Oitivas */}
       <div className="surface p-5">
@@ -1583,6 +1620,77 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
                           disabled={mLancar.isPending}
                         />
                       </div>
+                      {especie === "certidao" && (
+                        <div>
+                          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Documento juntado com a certidão (opcional)
+                          </div>
+                          {docCertidao ? (
+                            <div className="flex items-center gap-2 rounded-md border border-border bg-surface-2/40 px-3 py-2 text-sm">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  docCertidao.tipo === "transcript"
+                                    ? "bg-indigo-800/80 text-indigo-100"
+                                    : "bg-red-900/70 text-red-100"
+                                }`}
+                              >
+                                {docCertidao.tipo === "transcript" ? "TICKET" : "PDF"}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate" title={docCertidao.nome}>
+                                {docCertidao.nome}
+                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {resumoDocumento(docCertidao)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDocCertidao(null)}
+                                disabled={mLancar.isPending}
+                                aria-label="Tirar o documento"
+                                className="shrink-0 rounded p-1 text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => docCertidaoRef.current?.click()}
+                              disabled={lendoDoc || mLancar.isPending}
+                              className="flex w-full items-center justify-center gap-2 rounded-md border-2 border-dashed border-border bg-surface-2/40 px-3 py-3 text-xs text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                            >
+                              {lendoDoc ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Paperclip className="h-4 w-4" />
+                              )}
+                              Anexar PDF ou transcript do ticket (.html)
+                            </button>
+                          )}
+                          <input
+                            ref={docCertidaoRef}
+                            type="file"
+                            accept="application/pdf,.pdf,text/html,.html,.htm"
+                            hidden
+                            onChange={async (ev) => {
+                              const f = ev.target.files?.[0];
+                              ev.target.value = "";
+                              if (!f) return;
+                              setLendoDoc(true);
+                              try {
+                                setDocCertidao(await lerArquivoDocumento(f));
+                              } catch (e) {
+                                toast.error(e instanceof Error ? e.message : "Arquivo inválido.");
+                              } finally {
+                                setLendoDoc(false);
+                              }
+                            }}
+                          />
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            Fica anexo a esta certidão: no PDF dos autos, o documento vem logo depois dela.
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1617,8 +1725,16 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
                           toast.error((e as Error).message);
                         }
                       }}
-                      disabled={teor.replace(/<[^>]+>/g, "").trim().length < 3 || mLancar.isPending}
-                      title="Envia a minuta para uma autoridade revisar e assinar. Você constará como Escrivão."
+                      disabled={
+                        teor.replace(/<[^>]+>/g, "").trim().length < 3 ||
+                        mLancar.isPending ||
+                        (especie === "certidao" && !!docCertidao)
+                      }
+                      title={
+                        especie === "certidao" && docCertidao
+                          ? "Com documento anexo, lance a certidão você mesmo; para encaminhar, tire o documento e junte-o depois pelo quadro."
+                          : "Envia a minuta para uma autoridade revisar e assinar. Você constará como Escrivão."
+                      }
                       className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary/15 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/25 disabled:opacity-50"
                     >
                       <Send className="h-4 w-4" aria-hidden /> Encaminhar para assinatura

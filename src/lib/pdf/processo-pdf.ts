@@ -7,6 +7,7 @@
  * nem banco. NÃO inclui observações internas.
  */
 import type { jsPDF } from "jspdf";
+import type { TranscricaoTicket } from "@/lib/transcript-discord";
 import { calcularPrescricao, formatarDiasRestantes, type DenunciaStatus } from "@/lib/prescricao";
 import { ROLE_LABELS, type AppRole } from "@/lib/access-roles";
 import {
@@ -102,6 +103,15 @@ export interface PdfPeticao {
   removido_em?: string | null;
   /** true quando as páginas da petição foram juntadas a este PDF. */
   juntada?: boolean;
+  /** Identifica o arquivo na juntada das páginas (id do registro). */
+  chave?: string;
+  /** "interno": juntado pela equipe (não aparece no Termo de Denúncia). */
+  origem?: "denunciante" | "interno";
+  enviado_por_nome?: string | null;
+  /** Evento da linha do tempo que registrou a juntada (o documento vem logo após ele). */
+  movimento_id?: string | null;
+  /** Transcript de ticket do Discord já lido (reproduzido nos autos como texto). */
+  transcricao?: TranscricaoTicket | null;
 }
 
 export interface PdfProcessoData {
@@ -678,7 +688,7 @@ class ProcessoPdf {
       den.relato?.trim() ||
       den.info_adicional?.trim() ||
       (Array.isArray(den.links) && den.links.length) ||
-      den.peticoes?.length
+      den.peticoes?.some((p) => p.origem !== "interno")
     );
   }
 
@@ -757,7 +767,7 @@ class ProcessoPdf {
       });
     }
 
-    const peticoes = den.peticoes ?? [];
+    const peticoes = (den.peticoes ?? []).filter((p) => p.origem !== "interno");
     if (peticoes.length) {
       this.faixa("PETIÇÕES E DOCUMENTOS EM PDF", 4);
       w.pular(3);
@@ -807,6 +817,116 @@ class ProcessoPdf {
       align: "center",
       color: CINZA,
     });
+  }
+
+  /** Termo de juntada de documento em PDF anexado pela equipe (páginas a seguir). */
+  folhaJuntadaInterna(pt: PdfPeticao, numeroEvento: number | null): void {
+    const { w } = this;
+    this.timbreAto();
+    this.identificacaoAto();
+    this.titulo(`TERMO DE JUNTADA - ${CORREGPM}`);
+    this.corpo(
+      `Junta-se aos autos, na íntegra, o documento em PDF "${pt.nome}", anexado${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${numeroEvento ? ` (Evento nº ${String(numeroEvento).padStart(2, "0")})` : ""}, com ${pt.paginas ?? "—"} página(s), que segue nas folhas subsequentes.`,
+    );
+    w.pular(4);
+    w.texto("Documento gerado automaticamente pelo sistema na exportação dos autos.", {
+      size: 8.5,
+      italic: true,
+      align: "center",
+      color: CINZA,
+    });
+  }
+
+  /**
+   * Transcript de ticket do Discord juntado aos autos: termo de juntada e a
+   * conversa reproduzida em texto (autor, cargo, data/hora e mensagem).
+   */
+  transcricaoTicket(pt: PdfPeticao, numeroEvento: number | null): void {
+    const { w } = this;
+    const t = pt.transcricao;
+    if (!t) return;
+    const msgs = t.mensagens.filter((m) => !m.sistema);
+    const datas = msgs.map((m) => m.data).filter((d): d is string => !!d);
+    const periodo =
+      datas.length > 1
+        ? `entre ${dataHora(datas[0])} e ${dataHora(datas[datas.length - 1])}`
+        : datas.length
+          ? `em ${dataHora(datas[0])}`
+          : "";
+    this.timbreAto();
+    this.identificacaoAto();
+    this.titulo(`TERMO DE JUNTADA - ${CORREGPM}`);
+    this.corpo(
+      `Junta-se aos autos a transcrição integral do ticket "#${t.canal ?? pt.nome}"${t.servidor ? `, do servidor "${t.servidor}"` : ""}, na plataforma Discord, com ${msgs.length} mensagem(ns) ${periodo}, anexada${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${numeroEvento ? ` (Evento nº ${String(numeroEvento).padStart(2, "0")})` : ""}. O arquivo original permanece anexado ao processo no sistema.`,
+    );
+    this.faixa("TRANSCRIÇÃO DO TICKET", 4);
+    w.pular(3);
+    const recuo = 4;
+    for (const m of t.mensagens) {
+      w.garantir(16);
+      const quando = m.data ? dataHora(m.data) : "";
+      w.paragrafo(
+        {
+          align: "left",
+          lineHeight: 1.15,
+          runs: m.sistema
+            ? [{ text: `${quando ? `${quando}  ·  ` : ""}${m.texto}`, italic: true }]
+            : [
+                { text: quando ? `${quando}  ·  ` : "" },
+                { text: m.autor, bold: true },
+                { text: m.cargo ? ` — ${m.cargo}` : "" },
+                { text: m.bot ? " (bot)" : "" },
+              ],
+        },
+        { size: 9, color: m.sistema ? CINZA : PRETO, after: 0.8 },
+      );
+      if (m.sistema) {
+        w.pular(1.6);
+        continue;
+      }
+      if (m.resposta) {
+        w.texto(`Em resposta a ${m.resposta.autor}: “${m.resposta.trecho}”`, {
+          size: 8.5,
+          italic: true,
+          color: CINZA,
+          indent: recuo,
+          after: 0.8,
+        });
+      }
+      const blocos = (m.texto || "").split("\n");
+      for (const linha of blocos) {
+        if (!linha.trim()) {
+          w.pular(1.6);
+          continue;
+        }
+        w.texto(linha, { size: 10.5, indent: recuo, align: "left", after: 0.4 });
+      }
+      for (const e of m.embeds) {
+        w.pular(0.8);
+        if (e.titulo) w.texto(e.titulo, { size: 9.5, bold: true, indent: recuo + 2, after: 0.4 });
+        for (const linha of (e.descricao ?? "").split("\n")) {
+          if (linha.trim()) w.texto(linha, { size: 9.5, indent: recuo + 2, color: CINZA, after: 0.3 });
+        }
+        for (const c of e.campos) {
+          w.paragrafo(
+            {
+              align: "left",
+              lineHeight: 1.15,
+              runs: [{ text: `${c.nome}: `, bold: true }, { text: c.valor }],
+            },
+            { size: 9, indent: recuo + 2, color: CINZA, after: 0.3 },
+          );
+        }
+      }
+      w.pular(1.8);
+      w.linhaHorizontal(w.y - 0.9, [225, 225, 225], 0.15);
+      w.pular(0.8);
+    }
+    w.pular(2);
+    w.texto(
+      "Transcrição gerada pelo sistema a partir do arquivo original (HTML) exportado do Discord. Textos reproduzidos como escritos; emojis, ícones e botões omitidos.",
+      { size: 8, italic: true, color: CINZA, align: "justify" },
+    );
   }
 
   /* ---------- Portaria e Solução (modelo com chave identificadora) ---------- */
@@ -1441,7 +1561,7 @@ class ProcessoPdf {
   /* ---------- rodapé ---------- */
 
   /** Páginas de petições que serão inseridas depois (juntada), para numerar certo. */
-  paginasReservadas: Array<{ aposPagina: number; paginas: number }> = [];
+  paginasReservadas: Array<{ aposPagina: number; paginas: number; chave?: string }> = [];
 
   rodapes(): void {
     const { w, a } = this;
@@ -1479,7 +1599,7 @@ export async function montarProcessoPdf(
   assets: PdfAssets,
 ): Promise<{
   pdf: jsPDF;
-  reservas: Array<{ aposPagina: number; paginas: number }>;
+  reservas: Array<{ aposPagina: number; paginas: number; chave?: string }>;
   rodape: string;
 }> {
   const { jsPDF } = await import("jspdf");
@@ -1505,18 +1625,40 @@ export async function montarProcessoPdf(
       doc.termoDenuncia();
     }
     const juntadas = (data.denuncia.peticoes ?? [])
+      .filter((pt) => pt.origem !== "interno")
       .map((pt, i) => ({ pt, ordem: i + 1 }))
       .filter(({ pt }) => pt.juntada && pt.paginas);
     juntadas.forEach(({ pt, ordem }) => {
       w.novaPagina();
       doc.folhaJuntada(pt, ordem);
-      doc.paginasReservadas.push({ aposPagina: w.pdf.getNumberOfPages(), paginas: pt.paginas ?? 0 });
+      doc.paginasReservadas.push({
+        aposPagina: w.pdf.getNumberOfPages(),
+        paginas: pt.paginas ?? 0,
+        chave: pt.chave,
+      });
     });
   };
 
   const movs = [...data.movimentos].sort(
     (x, y) => new Date(x.criado_em).getTime() - new Date(y.criado_em).getTime(),
   );
+  const internos = (data.denuncia.peticoes ?? []).filter((pt) => pt.origem === "interno");
+  const juntarInterno = (pt: PdfPeticao, n: number | null) => {
+    if (pt.transcricao) {
+      termo();
+      w.novaPagina();
+      doc.transcricaoTicket(pt, n);
+    } else if (pt.juntada && pt.paginas) {
+      termo();
+      w.novaPagina();
+      doc.folhaJuntadaInterna(pt, n);
+      doc.paginasReservadas.push({
+        aposPagina: w.pdf.getNumberOfPages(),
+        paginas: pt.paginas,
+        chave: pt.chave,
+      });
+    }
+  };
   let ultimo: "capa" | "ato" | "registro" = "capa";
   for (let i = 0; i < movs.length; i++) {
     const m = movs[i];
@@ -1540,8 +1682,17 @@ export async function montarProcessoPdf(
       doc.registro(m, n);
       ultimo = "registro";
     }
+    // Documentos juntados pela equipe entram logo após o evento que os registrou.
+    for (const pt of internos.filter((x) => x.movimento_id === m.id)) {
+      juntarInterno(pt, n);
+      ultimo = "ato";
+    }
   }
   termo();
+  // Documentos internos sem evento correspondente: ao final dos autos.
+  for (const pt of internos.filter((x) => !movs.some((m) => m.id === x.movimento_id))) {
+    juntarInterno(pt, null);
+  }
 
   doc.rodapes();
   return { pdf, reservas: doc.paginasReservadas, rodape: identificacaoProcedimento(data.denuncia).rodape };

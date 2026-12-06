@@ -6,6 +6,7 @@
  *
  * NÃO inclui observações internas em hipótese alguma.
  */
+import type { TranscricaoTicket } from "@/lib/transcript-discord";
 import { calcularPrescricao, type DenunciaStatus, formatarDiasRestantes } from "@/lib/prescricao";
 import { sanitizeAtoHtml, isHtmlAto } from "@/components/RichTextEditor";
 import { supabase } from "@/integrations/supabase/client";
@@ -520,6 +521,11 @@ export interface PeticaoExport {
   tamanho: number | null;
   expira_em: string | null;
   removido_em: string | null;
+  origem?: "denunciante" | "interno";
+  tipo?: "pdf" | "transcript";
+  enviado_por_nome?: string | null;
+  movimento_id?: string | null;
+  transcricao?: TranscricaoTicket | null;
 }
 
 export interface PeticoesExport {
@@ -533,16 +539,24 @@ export interface PeticoesExport {
 /** Baixa e confere as petições a juntar; as que falharem ficam só no índice. */
 async function prepararPeticoesPdf(entrada?: PeticoesExport): Promise<{
   peticoes: PdfPeticao[];
-  arquivos: Array<{ bytes: ArrayBuffer; tarja: string }>;
+  arquivos: Array<{ bytes: ArrayBuffer; tarja: string; chave: string }>;
 }> {
   const peticoes: PdfPeticao[] = [];
-  const arquivos: Array<{ bytes: ArrayBuffer; tarja: string }> = [];
+  const arquivos: Array<{ bytes: ArrayBuffer; tarja: string; chave: string }> = [];
   if (!entrada?.lista.length) return { peticoes, arquivos };
-  const { PDFDocument } = entrada.juntar ? await import("pdf-lib") : { PDFDocument: null };
-  for (const [i, p] of entrada.lista.entries()) {
+  const precisaPdfLib =
+    entrada.juntar || entrada.lista.some((p) => p.origem === "interno" && p.tipo !== "transcript");
+  const { PDFDocument } = precisaPdfLib ? await import("pdf-lib") : { PDFDocument: null };
+  // Petições do denunciante são numeradas na ordem de envio (como no índice).
+  let ordemDenunciante = 0;
+  for (const p of entrada.lista) {
+    const interno = p.origem === "interno";
+    if (!interno) ordemDenunciante++;
     let paginas = p.paginas;
     let juntada = false;
-    if (entrada.juntar && PDFDocument && !p.removido_em) {
+    // Transcript vira texto nos autos; PDF da equipe entra sempre; o do denunciante, se marcado.
+    const juntarEste = interno ? p.tipo !== "transcript" : entrada.juntar;
+    if (juntarEste && PDFDocument && !p.removido_em) {
       try {
         const url = await entrada.obterUrl(p.id);
         const resp = await fetch(url);
@@ -561,7 +575,10 @@ async function prepararPeticoesPdf(entrada?: PeticoesExport): Promise<{
           });
           arquivos.push({
             bytes,
-            tarja: `PETIÇÃO ${String(i + 1).padStart(2, "0")} — enviada pelo denunciante em ${quando}`,
+            chave: p.id,
+            tarja: interno
+              ? `DOCUMENTO JUNTADO PELA CORREGEDORIA em ${quando}`
+              : `PETIÇÃO ${String(ordemDenunciante).padStart(2, "0")} — enviada pelo denunciante em ${quando}`,
           });
         }
       } catch (e) {
@@ -569,6 +586,7 @@ async function prepararPeticoesPdf(entrada?: PeticoesExport): Promise<{
       }
     }
     peticoes.push({
+      chave: p.id,
       nome: p.nome,
       enviado_em: p.enviado_em,
       paginas,
@@ -576,6 +594,11 @@ async function prepararPeticoesPdf(entrada?: PeticoesExport): Promise<{
       expira_em: p.expira_em,
       removido_em: p.removido_em,
       juntada,
+      origem: interno ? "interno" : "denunciante",
+      enviado_por_nome: p.enviado_por_nome ?? null,
+      movimento_id: p.movimento_id ?? null,
+      // Documento removido pela cúpula não entra nos autos.
+      transcricao: interno && !p.removido_em ? (p.transcricao ?? null) : null,
     });
   }
   return { peticoes, arquivos };

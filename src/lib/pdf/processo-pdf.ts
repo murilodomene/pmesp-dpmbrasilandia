@@ -170,6 +170,13 @@ function dataExtenso(iso: string | null | undefined): string {
   return d.toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" });
 }
 
+/** " (Evento nº 02)" ou ", juntamente com a Certidão do Evento nº 03". */
+function refEvento(n: number | null, daCertidao: boolean): string {
+  if (!n) return "";
+  const num = String(n).padStart(2, "0");
+  return daCertidao ? `, juntamente com a Certidão do Evento nº ${num}` : ` (Evento nº ${num})`;
+}
+
 function dataHora(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -820,13 +827,13 @@ class ProcessoPdf {
   }
 
   /** Termo de juntada de documento em PDF anexado pela equipe (páginas a seguir). */
-  folhaJuntadaInterna(pt: PdfPeticao, numeroEvento: number | null): void {
+  folhaJuntadaInterna(pt: PdfPeticao, numeroEvento: number | null, daCertidao = false): void {
     const { w } = this;
     this.timbreAto();
     this.identificacaoAto();
     this.titulo(`TERMO DE JUNTADA - ${CORREGPM}`);
     this.corpo(
-      `Junta-se aos autos, na íntegra, o documento em PDF "${pt.nome}", anexado${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${numeroEvento ? ` (Evento nº ${String(numeroEvento).padStart(2, "0")})` : ""}, com ${pt.paginas ?? "—"} página(s), que segue nas folhas subsequentes.`,
+      `Junta-se aos autos, na íntegra, o documento em PDF "${pt.nome}", anexado${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${refEvento(numeroEvento, daCertidao)}, com ${pt.paginas ?? "—"} página(s), que segue nas folhas subsequentes.`,
     );
     w.pular(4);
     w.texto("Documento gerado automaticamente pelo sistema na exportação dos autos.", {
@@ -841,7 +848,7 @@ class ProcessoPdf {
    * Transcript de ticket do Discord juntado aos autos: termo de juntada e a
    * conversa reproduzida em texto (autor, cargo, data/hora e mensagem).
    */
-  transcricaoTicket(pt: PdfPeticao, numeroEvento: number | null): void {
+  transcricaoTicket(pt: PdfPeticao, numeroEvento: number | null, daCertidao = false): void {
     const { w } = this;
     const t = pt.transcricao;
     if (!t) return;
@@ -857,7 +864,7 @@ class ProcessoPdf {
     this.identificacaoAto();
     this.titulo(`TERMO DE JUNTADA - ${CORREGPM}`);
     this.corpo(
-      `Junta-se aos autos a transcrição integral do ticket "#${t.canal ?? pt.nome}"${t.servidor ? `, do servidor "${t.servidor}"` : ""}, na plataforma Discord, com ${msgs.length} mensagem(ns) ${periodo}, anexada${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${numeroEvento ? ` (Evento nº ${String(numeroEvento).padStart(2, "0")})` : ""}. O arquivo original permanece anexado ao processo no sistema.`,
+      `Junta-se aos autos a transcrição integral do ticket "#${t.canal ?? pt.nome}"${t.servidor ? `, do servidor "${t.servidor}"` : ""}, na plataforma Discord, com ${msgs.length} mensagem(ns) ${periodo}, anexada${pt.enviado_por_nome ? ` por ${pt.enviado_por_nome}` : ""} em ${dataHora(pt.enviado_em)}${refEvento(numeroEvento, daCertidao)}. O arquivo original permanece anexado ao processo no sistema.`,
     );
     this.faixa("TRANSCRIÇÃO DO TICKET", 4);
     w.pular(3);
@@ -1643,15 +1650,15 @@ export async function montarProcessoPdf(
     (x, y) => new Date(x.criado_em).getTime() - new Date(y.criado_em).getTime(),
   );
   const internos = (data.denuncia.peticoes ?? []).filter((pt) => pt.origem === "interno");
-  const juntarInterno = (pt: PdfPeticao, n: number | null) => {
+  const juntarInterno = (pt: PdfPeticao, n: number | null, daCertidao = false) => {
     if (pt.transcricao) {
       termo();
       w.novaPagina();
-      doc.transcricaoTicket(pt, n);
+      doc.transcricaoTicket(pt, n, daCertidao);
     } else if (pt.juntada && pt.paginas) {
       termo();
       w.novaPagina();
-      doc.folhaJuntadaInterna(pt, n);
+      doc.folhaJuntadaInterna(pt, n, daCertidao);
       doc.paginasReservadas.push({
         aposPagina: w.pdf.getNumberOfPages(),
         paginas: pt.paginas,
@@ -1684,7 +1691,7 @@ export async function montarProcessoPdf(
     }
     // Documentos juntados pela equipe entram logo após o evento que os registrou.
     for (const pt of internos.filter((x) => x.movimento_id === m.id)) {
-      juntarInterno(pt, n);
+      juntarInterno(pt, n, m.especie === "certidao");
       ultimo = "ato";
     }
   }

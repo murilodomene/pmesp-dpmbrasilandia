@@ -11,7 +11,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import {
   Dialog,
   DialogContent,
@@ -23,18 +22,18 @@ import {
 import { Button } from "@/components/ui/button";
 import { isAdminRole } from "@/lib/access-roles";
 import {
-  PETICOES_MAX_BYTES,
   abrirPeticao,
   juntarDocumentoInterno,
   prepararDocumentoInterno,
   removerDocumentoInterno,
   type Peticao,
 } from "@/lib/peticoes.functions";
+import type { TranscricaoTicket } from "@/lib/transcript-discord";
 import {
-  lerTranscriptDiscord,
-  pareceTranscriptDiscord,
-  type TranscricaoTicket,
-} from "@/lib/transcript-discord";
+  enviarArquivoDocumento,
+  lerArquivoDocumento,
+  registrarDocumento,
+} from "@/lib/documentos-internos";
 import { usePeticoes } from "@/components/PeticoesDenuncia";
 import { tamanhoLegivel } from "@/components/PeticoesUploader";
 
@@ -71,9 +70,12 @@ function resumoTranscricao(t: TranscricaoTicket): string {
 export function DocumentosInternos({
   denunciaId,
   cargo,
+  movimentos = [],
 }: {
   denunciaId: string;
   cargo: string | null;
+  /** Para indicar o evento (ou a certidão) de cada juntada. */
+  movimentos?: Array<{ id: string; especie: string; criado_em: string }>;
 }) {
   const qc = useQueryClient();
   const q = usePeticoes(denunciaId);
@@ -88,55 +90,29 @@ export function DocumentosInternos({
   const [carregando, setCarregando] = useState<string | null>(null);
   const cupula = isAdminRole(cargo);
   const lista = (q.data ?? []).filter((p) => p.origem === "interno");
+  const ordem = [...movimentos].sort(
+    (a, b) => new Date(a.criado_em).getTime() - new Date(b.criado_em).getTime(),
+  );
+  function vinculo(p: Peticao): string {
+    const i = ordem.findIndex((m) => m.id === p.movimento_id);
+    if (i < 0) return "";
+    const n = String(i + 1).padStart(2, "0");
+    return ordem[i].especie === "certidao"
+      ? ` · anexo à Certidão (Evento nº ${n})`
+      : ` · Evento nº ${n}`;
+  }
 
   async function enviar(file: File) {
-    const html = /\.html?$/i.test(file.name) || file.type === "text/html";
-    const pdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
-    if (!html && !pdf) {
-      toast.error("Envie um PDF ou o transcript do ticket (.html).");
-      return;
-    }
-    if (file.size > PETICOES_MAX_BYTES) {
-      toast.error("O arquivo pode ter no máximo 10 MB.");
-      return;
-    }
     setEnviando(file.name);
     try {
-      let transcricao: TranscricaoTicket | null = null;
-      let paginas: number | null = null;
-      if (html) {
-        const texto = await file.text();
-        if (!pareceTranscriptDiscord(texto)) {
-          throw new Error("Este .html não parece um transcript de ticket do Discord.");
-        }
-        transcricao = lerTranscriptDiscord(texto);
-        if (!transcricao.mensagens.length) throw new Error("O transcript não tem mensagens.");
-      } else {
-        const bytes = await file.arrayBuffer();
-        const cab = new TextDecoder("latin1").decode(new Uint8Array(bytes.slice(0, 1024)));
-        if (!cab.includes("%PDF-")) throw new Error(`"${file.name}" não é um PDF válido.`);
-        try {
-          const { PDFDocument } = await import("pdf-lib");
-          paginas = (
-            await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })
-          ).getPageCount();
-        } catch {
-          paginas = null;
-        }
-      }
-      const tipo = html ? "transcript" : "pdf";
-      const r = await preparar({ data: { denuncia_id: denunciaId, tipo, tamanho: file.size } });
-      const { error } = await supabase.storage
-        .from(r.bucket)
-        .uploadToSignedUrl(r.path, r.token, file, {
-          contentType: html ? "text/html" : "application/pdf",
-        });
-      if (error) throw new Error(error.message);
-      const nome = transcricao?.canal ? `#${transcricao.canal}` : file.name;
-      await juntar({
-        data: { denuncia_id: denunciaId, path: r.path, nome, tipo, paginas, transcricao },
-      });
-      toast.success(html ? "Transcript juntado aos autos." : "Documento juntado aos autos.");
+      const doc = await lerArquivoDocumento(file);
+      const path = await enviarArquivoDocumento(doc, denunciaId, preparar);
+      await registrarDocumento(doc, denunciaId, path, juntar);
+      toast.success(
+        doc.tipo === "transcript"
+          ? "Transcript juntado aos autos."
+          : "Documento juntado aos autos.",
+      );
       qc.invalidateQueries({ queryKey: ["peticoes", denunciaId] });
       qc.invalidateQueries({ queryKey: ["denuncia", denunciaId] });
     } catch (e) {
@@ -298,6 +274,7 @@ export function DocumentosInternos({
                     : `${p.paginas ? `${p.paginas} pág${p.paginas > 1 ? "s" : ""} · ` : ""}${tamanhoLegivel(p.tamanho)}`}
                   {" · "}juntado{p.enviado_por_nome ? ` por ${p.enviado_por_nome}` : ""} em{" "}
                   {dataHora(p.enviado_em)}
+                  {vinculo(p)}
                   {p.removido_em &&
                     ` · removido em ${dataHora(p.removido_em)}${p.removido_por_nome ? ` por ${p.removido_por_nome}` : ""}`}
                 </span>

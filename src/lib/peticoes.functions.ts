@@ -308,6 +308,8 @@ export const juntarDocumentoInterno = createServerFn({ method: "POST" })
         tipo: tipoDocumento,
         paginas: z.number().int().min(0).max(5000).optional().nullable(),
         transcricao: transcricaoSchema.optional().nullable(),
+        /** Certidão recém-lançada à qual o documento fica anexo (sem evento próprio). */
+        movimento_id: z.string().uuid().optional().nullable(),
       })
       .parse(d),
   )
@@ -340,6 +342,7 @@ export const juntarDocumentoInterno = createServerFn({ method: "POST" })
       _paginas: data.paginas ?? null,
       _transcricao: data.tipo === "transcript" ? t : null,
       _descricao: descricao,
+      ...(data.movimento_id ? { _movimento_id: data.movimento_id } : {}),
     });
     if (error) {
       await srv.apagarArquivo(data.path).catch(() => undefined);

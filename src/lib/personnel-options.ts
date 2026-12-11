@@ -17,6 +17,7 @@ export const POSTOS_GRADUACOES = [
 ] as const;
 
 export const OPMS = [
+  "QCG - Quartel do Comando Geral",
   "CPC",
   "CPA/M-3",
   "18º BPM",

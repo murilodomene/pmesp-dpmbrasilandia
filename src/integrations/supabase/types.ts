@@ -1145,6 +1145,7 @@ export type Database = {
       profile_status: "pendente" | "ativo" | "inativo"
       tipo_procedimento: "ipm" | "sindicancia" | "apfd"
       unidade_pc:
+        | "QCG - Quartel do Comando Geral"
         | "CPC"
         | "CPA/M-3"
         | "18º BPM"
@@ -1332,6 +1333,7 @@ export const Constants = {
       profile_status: ["pendente", "ativo", "inativo"],
       tipo_procedimento: ["ipm", "sindicancia", "apfd"],
       unidade_pc: [
+        "QCG - Quartel do Comando Geral",
         "CPC",
         "CPA/M-3",
         "18º BPM",

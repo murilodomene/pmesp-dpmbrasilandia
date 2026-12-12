@@ -347,9 +347,28 @@ function DenunciarPage() {
                 className="input"
                 value={linksTxt}
                 onChange={(e) => setLinksTxt(e.target.value)}
-                placeholder="https://..."
+                placeholder="https://youtu.be/..."
               />
             </Field>
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
+              <strong className="font-medium text-foreground">Orientações sobre os vídeos (clipes):</strong>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                <li>
+                  Os vídeos devem ter <strong className="text-foreground">no mínimo 1 (um) minuto</strong> de
+                  duração.
+                </li>
+                <li>
+                  Devem mostrar a <strong className="text-foreground">íntegra do contexto</strong> da
+                  interação com o(s) policial(is) envolvido(s), do início ao fim. Trechos isolados ou
+                  editados podem comprometer a análise dos fatos.
+                </li>
+                <li>
+                  Recomenda-se publicar o vídeo no <strong className="text-foreground">YouTube</strong>{" "}
+                  (pode ser como "Não listado") e informar o link acima: clipes do Medal podem ser
+                  apagados com o tempo, e a prova se perde.
+                </li>
+              </ul>
+            </div>
             <div className="grid gap-1.5">
               <span className="text-xs uppercase tracking-wider text-muted-foreground">
                 Petições e documentos em PDF (opcional)
@@ -363,13 +382,6 @@ function DenunciarPage() {
                 onEnviando={(d) => setEnviandoPdf((n) => n + d)}
                 disabled={mut.isPending}
               />
-            </div>
-            <div className="rounded-md border border-border/60 bg-surface-2/40 p-3 text-xs text-muted-foreground">
-              <strong className="font-medium text-foreground">Atenção quanto aos clipes:</strong>{" "}
-              o clipe encaminhado deverá conter o contexto integral da interação com o(s)
-              policial(is) envolvido(s), do início ao fim, visando proporcionar uma análise
-              integral do caso. Trechos isolados ou editados podem comprometer a avaliação dos
-              fatos.
             </div>
           </div>
         </section>

@@ -1126,7 +1126,7 @@ function Autuacao({ id, cargo, onDeleted }: { id: string; cargo: string | null; 
           Juntar oitiva
         </button>
         <span className="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden />
-            {(cargo === "ssp" || cargo === "cmtg" || cargo === "corregedor_geral" || (cargo === "subcorregedor_geral" || cargo === "corregedor_supervisor")) && (
+            {(cargo === "ssp" || cargo === "cmtg" || cargo === "corregedor_geral" || cargo === "subcorregedor_geral" || cargo === "corregedor_supervisor" || cargo === "corregedor") && (
               <ExportarProcessoBtn
                 denunciaId={id}
                 denuncia={denuncia}

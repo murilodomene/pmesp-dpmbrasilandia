@@ -764,9 +764,11 @@ export type Database = {
         Row: {
           abordados: Json
           abordagem_em: string
+          abordagens_texto: string | null
           assinado_em: string
           created_at: string
           desfecho: string
+          encerramento_em: string | null
           equipe: Json
           id: string
           itens: Json
@@ -774,9 +776,12 @@ export type Database = {
           lavrado_por_cargo: string
           lavrado_por_nome: string
           local: string
+          modelo: number
           numero: string
+          ocorrencias: string | null
           procedimento_id: string | null
           procedimento_numero: string | null
+          regioes: string | null
           relato: string | null
           vtr_placa: string | null
           vtr_prefixo: string | null
@@ -785,9 +790,11 @@ export type Database = {
         Insert: {
           abordados?: Json
           abordagem_em: string
+          abordagens_texto?: string | null
           assinado_em?: string
           created_at?: string
           desfecho: string
+          encerramento_em?: string | null
           equipe?: Json
           id?: string
           itens?: Json
@@ -795,9 +802,12 @@ export type Database = {
           lavrado_por_cargo: string
           lavrado_por_nome: string
           local: string
+          modelo?: number
           numero: string
+          ocorrencias?: string | null
           procedimento_id?: string | null
           procedimento_numero?: string | null
+          regioes?: string | null
           relato?: string | null
           vtr_placa?: string | null
           vtr_prefixo?: string | null
@@ -806,9 +816,11 @@ export type Database = {
         Update: {
           abordados?: Json
           abordagem_em?: string
+          abordagens_texto?: string | null
           assinado_em?: string
           created_at?: string
           desfecho?: string
+          encerramento_em?: string | null
           equipe?: Json
           id?: string
           itens?: Json
@@ -816,9 +828,12 @@ export type Database = {
           lavrado_por_cargo?: string
           lavrado_por_nome?: string
           local?: string
+          modelo?: number
           numero?: string
+          ocorrencias?: string | null
           procedimento_id?: string | null
           procedimento_numero?: string | null
+          regioes?: string | null
           relato?: string | null
           vtr_placa?: string | null
           vtr_prefixo?: string | null

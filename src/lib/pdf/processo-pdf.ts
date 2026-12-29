@@ -21,7 +21,7 @@ import {
   type Cor,
 } from "@/lib/pdf/pdf-writer";
 import { teorParaParagrafos, textoPuro, type Paragraph } from "@/lib/pdf/pdf-text";
-import { rotuloDesfechoPdo, rotuloEstadoPdo, rotuloItemPdo } from "@/lib/pdo-rotulos";
+import { FUNCOES_EQUIPE_PDO, rotuloDesfechoPdo, rotuloEstadoPdo, rotuloItemPdo } from "@/lib/pdo-rotulos";
 
 /* ------------ tipos ------------ */
 
@@ -389,6 +389,12 @@ export interface PdfPdo {
   assinado_em: string;
   /** Número do procedimento gerado (ex.: "IPM nº 176/2026"), quando houver. */
   procedimento_numero?: string | null;
+  /** 2 = modelo de patrulhamento (início/encerramento, equipe por função, textos). */
+  modelo?: number | null;
+  encerramento_em?: string | null;
+  regioes?: string | null;
+  ocorrencias?: string | null;
+  abordagens_texto?: string | null;
 }
 
 const MESES_EXTENSO: Record<number, string> = {
@@ -1345,6 +1351,7 @@ class ProcessoPdf {
   /* ---------- PDO (Patrulhamento Disciplinar Ostensivo) ---------- */
 
   async pdo(p: PdfPdo): Promise<void> {
+    if ((p.modelo ?? 1) >= 2) return this.pdoPatrulhamento(p);
     const { w } = this;
     const fake = { id: p.id, criado_em: p.assinado_em } as PdfMovimento;
     await this.cabecalhoChave(chaveIdentificadora(p.id, p.numero), fake, null);
@@ -1379,6 +1386,48 @@ class ProcessoPdf {
     this.faixa("RELATO", 6);
     w.pular(4.2);
     this.corpoChave(p.relato?.trim() ? p.relato : "Sem alteração.");
+    w.pular(4);
+    this.fechoChave(`São Paulo/SP, ${dataExtenso(p.assinado_em)}.`, p.lavrado_por_nome, cargoLabel(p.lavrado_por_cargo));
+  }
+
+  /** PDO no modelo de patrulhamento (relatório da ronda inteira). */
+  async pdoPatrulhamento(p: PdfPdo): Promise<void> {
+    const { w } = this;
+    const fake = { id: p.id, criado_em: p.assinado_em } as PdfMovimento;
+    await this.cabecalhoChave(chaveIdentificadora(p.id, p.numero), fake, null);
+    const numero = p.numero.replace(/^\s*PDO\s*(n[ºo°.]*)?\s*/i, "");
+    this.titulosChave(`PDO Nº ${numero}`, "PATRULHAMENTO OSTENSIVO DISCIPLINAR");
+    const hora = (iso: string | null | undefined) =>
+      iso
+        ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" })
+        : "—";
+    this.campo("DATA DA REALIZAÇÃO DO PDO:", new Date(p.abordagem_em).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }));
+    this.campo("HORÁRIO DE INÍCIO:", hora(p.abordagem_em));
+    this.campo("HORÁRIO DE ENCERRAMENTO:", hora(p.encerramento_em));
+    const vtr = [p.vtr_prefixo, p.vtr_placa, p.vtr_unidade].filter((x) => x && String(x).trim()).join(" · ");
+    this.campo("VIATURA EMPREGADA:", vtr || "—");
+    if (p.procedimento_numero) this.campo("PROCEDIMENTO GERADO:", p.procedimento_numero);
+
+    const pessoa = (x: { cargo?: string | null; nome?: string | null; matricula?: string | null }) =>
+      x.nome?.trim()
+        ? [x.cargo?.trim().toUpperCase(), x.nome.trim().toUpperCase()].filter(Boolean).join(" ") +
+          (x.matricula ? ` (RE ${x.matricula})` : "")
+        : "—";
+    const porFuncao = (f: string) =>
+      (p.equipe as Array<{ funcao?: string | null; cargo?: string | null; nome?: string | null; matricula?: string | null }>).find(
+        (m) => m.funcao === f,
+      );
+    this.faixa("EQUIPE CORREGEDORA", 5.2);
+    this.itensFaixa(FUNCOES_EQUIPE_PDO.map((f) => `${f}: ${pessoa(porFuncao(f) ?? {})}`));
+
+    const secao = (titulo: string, texto: string | null | undefined) => {
+      this.faixa(titulo, 4.2);
+      w.pular(4.2);
+      this.corpoChave(texto?.trim() ? texto : "Sem alteração.");
+    };
+    secao("REGIÕES E UNIDADES FISCALIZADAS", p.regioes ?? p.local);
+    secao("OCORRÊNCIAS, IRREGULARIDADES OU SITUAÇÕES OBSERVADAS", p.ocorrencias);
+    secao("ABORDAGENS REALIZADAS E RESPECTIVAS PROVIDÊNCIAS", p.abordagens_texto);
     w.pular(4);
     this.fechoChave(`São Paulo/SP, ${dataExtenso(p.assinado_em)}.`, p.lavrado_por_nome, cargoLabel(p.lavrado_por_cargo));
   }

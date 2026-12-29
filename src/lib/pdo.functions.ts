@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { FUNCOES_EQUIPE_PDO } from "@/lib/pdo-rotulos";
 
 const DESFECHOS = ["regular", "sanada", "gera_procedimento"] as const;
 const ESTADOS = ["conforme", "nao_conforme", "nao_aplicavel"] as const;
@@ -34,6 +35,36 @@ const createSchema = z.object({
   relato: z.string().trim().max(4000).default(""),
 });
 
+/** Modelo 2 — Patrulhamento Ostensivo Disciplinar (relatório da ronda inteira). */
+const membroFuncaoSchema = z.object({
+  funcao: z.enum(FUNCOES_EQUIPE_PDO),
+  cargo: z.string().trim().max(80).default(""),
+  nome: z.string().trim().max(200),
+  matricula: z.string().trim().max(80).default(""),
+});
+const createPatrulhamentoSchema = z
+  .object({
+    modelo: z.literal(2),
+    abordagem_em: z.string().min(1),
+    encerramento_em: z.string().min(1),
+    vtr_prefixo: z.string().trim().max(50).default(""),
+    vtr_placa: z.string().trim().max(20).default(""),
+    vtr_unidade: z.string().trim().max(80).default(""),
+    equipe: z.array(membroFuncaoSchema).max(FUNCOES_EQUIPE_PDO.length),
+    regioes: z.string().trim().min(1, "Informe as regiões e unidades fiscalizadas.").max(2000),
+    ocorrencias: z.string().trim().max(6000).default(""),
+    abordagens_texto: z.string().trim().max(6000).default(""),
+    abordados: z.array(abordadoSchema).max(20).default([]),
+    desfecho: z.enum(DESFECHOS),
+  })
+  .refine((d) => d.equipe.some((m) => m.nome), { message: "Informe ao menos um integrante da equipe corregedora." })
+  .refine((d) => new Set(d.equipe.map((m) => m.funcao)).size === d.equipe.length, {
+    message: "Cada função da equipe só pode aparecer uma vez.",
+  })
+  .refine((d) => new Date(d.encerramento_em).getTime() >= new Date(d.abordagem_em).getTime(), {
+    message: "O horário de encerramento não pode ser anterior ao de início.",
+  });
+
 async function requireStaff(context: { supabase: any; userId: string }) {
   const [{ data: prof }, { data: role }] = await Promise.all([
     context.supabase.from("profiles").select("nome, status").eq("id", context.userId).maybeSingle(),
@@ -47,7 +78,11 @@ async function requireStaff(context: { supabase: any; userId: string }) {
 
 export const createPdo = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => createSchema.parse(d))
+  .inputValidator((d: unknown) =>
+    (d as { modelo?: unknown } | null)?.modelo === 2
+      ? createPatrulhamentoSchema.parse(d)
+      : { ...createSchema.parse(d), modelo: 1 as const },
+  )
   .handler(async ({ data, context }) => {
     const me = await requireStaff(context as any);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -55,9 +90,37 @@ export const createPdo = createServerFn({ method: "POST" })
     if (eNum) throw new Error(eNum.message);
     const numero = numRow as unknown as string;
 
-    const { data: inserted, error } = await (context.supabase as any)
-      .from("pdos")
-      .insert({
+    const assinatura = {
+      lavrado_por: context.userId,
+      lavrado_por_nome: me.nome,
+      lavrado_por_cargo: me.cargo,
+    };
+    let linha: Record<string, unknown>;
+    if (data.modelo === 2) {
+      linha = {
+        numero,
+        modelo: 2,
+        abordagem_em: data.abordagem_em,
+        encerramento_em: data.encerramento_em,
+        // "local" continua preenchido (lista, busca e procedimento gerado usam essa coluna).
+        local: data.regioes.replace(/\s+/g, " ").slice(0, 300),
+        regioes: data.regioes,
+        ocorrencias: data.ocorrencias || null,
+        abordagens_texto: data.abordagens_texto || null,
+        vtr_prefixo: data.vtr_prefixo || null,
+        vtr_placa: data.vtr_placa || null,
+        vtr_unidade: data.vtr_unidade || null,
+        equipe: FUNCOES_EQUIPE_PDO.map((f) => data.equipe.find((m) => m.funcao === f)).filter(
+          (m): m is NonNullable<typeof m> => !!m && !!m.nome,
+        ),
+        abordados: data.abordados.filter((a) => a.nome),
+        itens: [],
+        desfecho: data.desfecho,
+        relato: null,
+        ...assinatura,
+      };
+    } else {
+      linha = {
         numero,
         abordagem_em: data.abordagem_em,
         local: data.local,
@@ -69,10 +132,11 @@ export const createPdo = createServerFn({ method: "POST" })
         itens: data.itens,
         desfecho: data.desfecho,
         relato: data.relato || null,
-        lavrado_por: context.userId,
-        lavrado_por_nome: me.nome,
-        lavrado_por_cargo: me.cargo,
-      })
+        ...assinatura,
+      };
+    }
+
+    const { data: inserted, error } = await (context.supabase as any).from("pdos").insert(linha)
       .select("id, numero")
       .single();
     if (error) throw new Error(error.message);
@@ -97,7 +161,7 @@ export const listPdos = createServerFn({ method: "GET" })
     const { data, error } = await (context.supabase as any)
       .from("pdos")
       .select(
-        "id, numero, abordagem_em, local, vtr_prefixo, vtr_placa, vtr_unidade, desfecho, procedimento_id, procedimento_numero, abordados, equipe, created_at, denuncias(numero_procedimento)",
+        "id, numero, modelo, abordagem_em, encerramento_em, local, vtr_prefixo, vtr_placa, vtr_unidade, desfecho, procedimento_id, procedimento_numero, abordados, equipe, created_at, denuncias(numero_procedimento)",
       )
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
@@ -203,14 +267,19 @@ export const listCorregedoresPdo = createServerFn({ method: "GET" })
     await requireStaff(context as any);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const [{ data: profs, error: e1 }, { data: roles, error: e2 }] = await Promise.all([
-      supabaseAdmin.from("profiles").select("id, nome, matricula").eq("status", "ativo"),
+      supabaseAdmin.from("profiles").select("id, nome, matricula, posto_graduacao").eq("status", "ativo"),
       supabaseAdmin.from("user_roles").select("user_id, role"),
     ]);
     if (e1) throw new Error(e1.message);
     if (e2) throw new Error(e2.message);
     const roleMap = new Map((roles ?? []).map((r: any) => [r.user_id, r.role as string]));
     return (profs ?? [])
-      .map((p: any) => ({ nome: p.nome as string, matricula: (p.matricula ?? "") as string, role: roleMap.get(p.id) ?? "" }))
+      .map((p: any) => ({
+        nome: p.nome as string,
+        matricula: (p.matricula ?? "") as string,
+        posto: (p.posto_graduacao ?? "") as string,
+        role: roleMap.get(p.id) ?? "",
+      }))
       .filter((p) => p.role && p.role !== "cidadao" && p.role !== "mp")
       .sort((a, b) => a.nome.localeCompare(b.nome));
   });

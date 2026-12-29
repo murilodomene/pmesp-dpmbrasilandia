@@ -19,6 +19,16 @@ export const DESFECHOS_PDO = [
   { v: "gera_procedimento", l: "Irregularidade que origina procedimento" },
 ] as const;
 
+/** Funções da equipe corregedora no modelo de patrulhamento (modelo 2), na ordem do relatório. */
+export const FUNCOES_EQUIPE_PDO = [
+  "Motorista",
+  "Encarregado",
+  "Auxiliar 1",
+  "Auxiliar 2",
+  "Auxiliar 3",
+] as const;
+export type FuncaoEquipePdo = (typeof FUNCOES_EQUIPE_PDO)[number];
+
 export function rotuloItemPdo(chave: string): string {
   return ITENS_PDO.find((x) => x.chave === chave)?.label ?? chave;
 }

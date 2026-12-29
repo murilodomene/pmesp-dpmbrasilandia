@@ -14,7 +14,7 @@ import {
   listCorregedoresPdo,
 } from "@/lib/pdo.functions";
 import { Plus, ArrowRight, X, Trash2, Loader2, Search, Download } from "lucide-react";
-import { ITENS_PDO, ESTADOS_PDO, DESFECHOS_PDO } from "@/lib/pdo-rotulos";
+import { ITENS_PDO, ESTADOS_PDO, DESFECHOS_PDO, FUNCOES_EQUIPE_PDO, type FuncaoEquipePdo } from "@/lib/pdo-rotulos";
 import { exportPdoPdf } from "@/lib/exportProcesso";
 
 export const Route = createFileRoute("/_authenticated/pdo")({
@@ -49,8 +49,53 @@ const CARGO_DISCORD: Record<string, string> = {
   corregedor: "Corregedor",
 };
 
+const EMOJI_DPM = "<:DPM:1333701605769613335>";
+const FUSO = "America/Sao_Paulo";
+
+function dataPdo(iso: string | null | undefined): string {
+  return iso ? new Date(iso).toLocaleDateString("pt-BR", { timeZone: FUSO }) : "—";
+}
+function horaPdo(iso: string | null | undefined): string {
+  return iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: FUSO }) : "—";
+}
+/** "Cb PM Pedro Henrique (RE 31877)" — ou "—" quando a função ficou vaga. */
+function membroPdo(m: any): string {
+  if (!m?.nome?.trim()) return "—";
+  const nome = [m.cargo?.trim(), m.nome.trim()].filter(Boolean).join(" ");
+  return m.matricula?.trim() ? `${nome} (RE ${m.matricula.trim()})` : nome;
+}
+function membroPorFuncao(pdo: any, funcao: string): any {
+  return (Array.isArray(pdo.equipe) ? pdo.equipe : []).find((m: any) => m?.funcao === funcao);
+}
+function vtrPdo(pdo: any): string {
+  return [pdo.vtr_prefixo, pdo.vtr_placa, pdo.vtr_unidade].filter((x) => x && String(x).trim()).join(" · ") || "—";
+}
+
+/**
+ * Modelo 2 (patrulhamento), no espaçamento exato do modelo da Corregedoria:
+ * linha em branco entre os blocos; início/encerramento e as funções da equipe
+ * ficam em linhas seguidas.
+ */
+function pdoDiscordTextPatrulhamento(pdo: any): string {
+  const texto = (v: string | null | undefined) => v?.trim() || "Sem alteração.";
+  const blocos = [
+    `${EMOJI_DPM} ** Corregedoria Geral da Polícia Militar do Estado de São Paulo**`,
+    "```PATRULHAMENTO OSTENSIVO DISCIPLINAR```",
+    `**DATA DA REALIZAÇÃO DO PDO:** ${dataPdo(pdo.abordagem_em)}`,
+    `**HORÁRIO DE INÍCIO:** ${horaPdo(pdo.abordagem_em)}\n**HORÁRIO DE ENCERRAMENTO:** ${horaPdo(pdo.encerramento_em)}`,
+    "**EQUIPE CORREGEDORA:**",
+    FUNCOES_EQUIPE_PDO.map((f) => `**${f}:** ${membroPdo(membroPorFuncao(pdo, f))}`).join("\n"),
+    `**VIATURA EMPREGADA:** ${vtrPdo(pdo)}`,
+    `**REGIÕES E UNIDADES FISCALIZADAS:** ${texto(pdo.regioes ?? pdo.local)}`,
+    `**OCORRÊNCIAS, IRREGULARIDADES OU SITUAÇÕES OBSERVADAS:** ${texto(pdo.ocorrencias)}`,
+    `**ABORDAGENS REALIZADAS E RESPECTIVAS PROVIDÊNCIAS:** ${texto(pdo.abordagens_texto)}`,
+  ];
+  return blocos.join("\n\n");
+}
+
 function pdoDiscordText(pdo: any): string {
-  const E = "<:dpm:1511263085632163942>";
+  if ((pdo.modelo ?? 1) >= 2) return pdoDiscordTextPatrulhamento(pdo);
+  const E = EMOJI_DPM;
   const join = (...p: (string | undefined | null)[]) => p.filter((x) => x && String(x).trim()).join(" · ");
   const cargoAssinatura =
     CARGO_DISCORD[pdo.lavrado_por_cargo] ?? (pdo.lavrado_por_cargo ? String(pdo.lavrado_por_cargo) : "");
@@ -186,7 +231,7 @@ function PdoPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Fiscalização</div>
-            <h1 className="font-serif text-2xl">PDO — Patrulhamento Disciplinar Ostensivo</h1>
+            <h1 className="font-serif text-2xl">PDO — Patrulhamento Ostensivo Disciplinar</h1>
           </div>
           <button
             onClick={() => setNovo(true)}
@@ -232,7 +277,7 @@ function PdoPage() {
                 setBusca(e.target.value);
                 setLimite(25);
               }}
-              placeholder="Nº, VTR, placa, local, equipe ou abordado…"
+              placeholder="Nº, VTR, placa, local/região, equipe ou abordado…"
               aria-label="Buscar PDO"
               className="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
@@ -281,7 +326,7 @@ function PdoPage() {
                 <tr className="border-b border-border bg-background/40 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   <th className="px-4 py-2.5">Nº PDO</th>
                   <th className="px-3 py-2.5">Data / hora</th>
-                  <th className="px-3 py-2.5">Local</th>
+                  <th className="px-3 py-2.5">Local / regiões</th>
                   <th className="px-3 py-2.5">VTR</th>
                   <th className="hidden px-3 py-2.5 2xl:table-cell">Equipe</th>
                   <th className="px-3 py-2.5">Desfecho</th>
@@ -476,64 +521,85 @@ function NovoPdoDialog({
   const qc = useQueryClient();
   const createFn = useServerFn(createPdo);
 
-  const [abordagem_em, setAbordagem] = useState(() =>
-    new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16),
-  );
-  const [local, setLocal] = useState("");
+  const agora = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString();
+  const [data, setData] = useState(agora.slice(0, 10));
+  const [inicio, setInicio] = useState(agora.slice(11, 16));
+  const [fim, setFim] = useState("");
   const [vtr_prefixo, setPrefixo] = useState("");
   const [vtr_placa, setPlaca] = useState("");
   const [vtr_unidade, setUnid] = useState("");
 
-  const [equipe, setEquipe] = useState([
-    {
-      cargo: CARGO_LABEL[session?.cargo ?? ""] ?? session?.cargo ?? "",
-      nome: session?.profile?.nome ?? "",
-      matricula: session?.profile?.matricula ?? "",
-    },
-  ]);
+  type Membro = { funcao: FuncaoEquipePdo; cargo: string; nome: string; matricula: string };
+  const [equipe, setEquipe] = useState<Membro[]>(() =>
+    FUNCOES_EQUIPE_PDO.map((funcao) =>
+      funcao === "Encarregado"
+        ? {
+            funcao,
+            cargo: session?.profile?.posto_graduacao ?? "",
+            nome: session?.profile?.nome ?? "",
+            matricula: session?.profile?.matricula ?? "",
+          }
+        : { funcao, cargo: "", nome: "", matricula: "" },
+    ),
+  );
   const corrFn = useServerFn(listCorregedoresPdo);
   const { data: corregedores } = useQuery({
     queryKey: ["pdo-corregedores"],
     queryFn: () => corrFn(),
   });
   const preencheMembro = (i: number, campo: "nome" | "matricula", valor: string) => {
-    const achado = (corregedores ?? []).find((c) =>
+    const achado = (corregedores ?? []).find((c: any) =>
       campo === "nome"
         ? c.nome.toLowerCase() === valor.trim().toLowerCase()
         : !!c.matricula && c.matricula === valor.trim(),
-    );
+    ) as { nome: string; matricula: string; posto?: string } | undefined;
     setEquipe((eq) =>
       eq.map((x, j) =>
         j !== i
           ? x
           : achado
-            ? { cargo: CARGO_LABEL[achado.role] ?? x.cargo, nome: achado.nome, matricula: achado.matricula }
+            ? { ...x, cargo: achado.posto || x.cargo, nome: achado.nome, matricula: achado.matricula }
             : { ...x, [campo]: valor },
       ),
     );
   };
+
+  const [regioes, setRegioes] = useState("");
+  const [ocorrencias, setOcorrencias] = useState("");
+  const [abordagens, setAbordagens] = useState("");
   const [abordados, setAbordados] = useState([{ nome: "", matricula: "", cargo: "" }]);
-  const [itens, setItens] = useState(
-    ITENS.map((i) => ({ chave: i.chave, estado: "conforme" as const, observacao: "" })),
-  );
   const [desfecho, setDesfecho] = useState<"regular" | "sanada" | "gera_procedimento">("regular");
-  const [relato, setRelato] = useState("");
+
+  // Encerramento antes do início = a patrulha virou a meia-noite.
+  const inicioIso = data && inicio ? new Date(`${data}T${inicio}`) : null;
+  let fimIso = data && fim ? new Date(`${data}T${fim}`) : null;
+  if (inicioIso && fimIso && fimIso < inicioIso) fimIso = new Date(fimIso.getTime() + 864e5);
+  const viraDia = !!(inicioIso && fimIso && fimIso.toDateString() !== inicioIso.toDateString());
+  const temEquipe = equipe.some((m) => m.nome.trim());
+  const faltando = [
+    !inicioIso && "data e horário de início",
+    !fimIso && "horário de encerramento",
+    !temEquipe && "equipe corregedora",
+    !regioes.trim() && "regiões e unidades fiscalizadas",
+  ].filter(Boolean) as string[];
 
   const m = useMutation({
     mutationFn: () =>
       createFn({
         data: {
-          abordagem_em: new Date(abordagem_em).toISOString(),
-          local,
+          modelo: 2,
+          abordagem_em: inicioIso!.toISOString(),
+          encerramento_em: fimIso!.toISOString(),
           vtr_prefixo,
           vtr_placa,
           vtr_unidade,
-          equipe,
+          equipe: equipe.filter((x) => x.nome.trim()),
+          regioes,
+          ocorrencias,
+          abordagens_texto: abordagens,
           abordados: abordados.filter((a) => a.nome.trim()),
-          itens,
           desfecho,
-          relato,
-        },
+        } as never,
       }),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["pdos"] });
@@ -543,23 +609,76 @@ function NovoPdoDialog({
   });
 
   return (
-    <Modal title="Novo PDO" onClose={onClose} wide>
+    <Modal title="Novo PDO — Patrulhamento Ostensivo Disciplinar" onClose={onClose} wide>
       <div className="space-y-4 text-sm">
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field label="Data/hora da abordagem">
-            <input
-              type="datetime-local"
-              value={abordagem_em}
-              onChange={(e) => setAbordagem(e.target.value)}
-              className="input"
-            />
+        <div className="grid gap-3 md:grid-cols-3">
+          <Field label="Data da realização do PDO">
+            <input type="date" value={data} onChange={(e) => setData(e.target.value)} className="input" />
           </Field>
-          <Field label="Local">
-            <input value={local} onChange={(e) => setLocal(e.target.value)} className="input" />
+          <Field label="Horário de início">
+            <input type="time" value={inicio} onChange={(e) => setInicio(e.target.value)} className="input" />
+          </Field>
+          <Field label="Horário de encerramento">
+            <input type="time" value={fim} onChange={(e) => setFim(e.target.value)} className="input" />
           </Field>
         </div>
+        {viraDia && (
+          <p className="-mt-2 text-xs text-muted-foreground">
+            O encerramento é anterior ao início: será registrado como no dia seguinte.
+          </p>
+        )}
 
-        <Section title="1. VTR abordada">
+        <Section title="1. Equipe corregedora">
+          <datalist id="pdo-corr-nomes">
+            {(corregedores ?? []).map((c: any) => (
+              <option key={c.nome + c.matricula} value={c.nome}>
+                {c.matricula}
+              </option>
+            ))}
+          </datalist>
+          <datalist id="pdo-corr-mats">
+            {(corregedores ?? []).filter((c: any) => c.matricula).map((c: any) => (
+              <option key={c.matricula + c.nome} value={c.matricula}>
+                {c.nome}
+              </option>
+            ))}
+          </datalist>
+          <div className="space-y-2">
+            {equipe.map((mb, i) => (
+              <div key={mb.funcao} className="grid gap-2 md:grid-cols-[96px_0.8fr_1.4fr_1fr] md:items-center">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {mb.funcao}
+                  {i >= 2 && <span className="font-normal"> (opcional)</span>}
+                </span>
+                <input
+                  value={mb.cargo}
+                  onChange={(e) => atualiza(setEquipe, i, "cargo", e.target.value)}
+                  placeholder="Posto / grad."
+                  aria-label={`${mb.funcao}: posto ou graduação`}
+                  className="input"
+                />
+                <input
+                  value={mb.nome}
+                  list="pdo-corr-nomes"
+                  onChange={(e) => preencheMembro(i, "nome", e.target.value)}
+                  placeholder="Nome (selecione ou digite)"
+                  aria-label={`${mb.funcao}: nome`}
+                  className="input"
+                />
+                <input
+                  value={mb.matricula}
+                  list="pdo-corr-mats"
+                  onChange={(e) => preencheMembro(i, "matricula", e.target.value)}
+                  placeholder="Passaporte / Matrícula"
+                  aria-label={`${mb.funcao}: matrícula`}
+                  className="input"
+                />
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <Section title="2. Viatura empregada">
           <div className="grid gap-2 md:grid-cols-3">
             <Field label="Prefixo">
               <input value={vtr_prefixo} onChange={(e) => setPrefixo(e.target.value)} className="input" />
@@ -567,79 +686,42 @@ function NovoPdoDialog({
             <Field label="Placa">
               <input value={vtr_placa} onChange={(e) => setPlaca(e.target.value)} className="input" />
             </Field>
-            <Field label="Unidade de origem">
+            <Field label="Unidade">
               <input value={vtr_unidade} onChange={(e) => setUnid(e.target.value)} className="input" />
             </Field>
           </div>
         </Section>
 
-        <Section
-          title="2. Equipe corregedora"
-          action={
-            <button
-              type="button"
-              onClick={() => setEquipe((e) => [...e, { cargo: "", nome: "", matricula: "" }])}
-              className="text-xs text-primary hover:underline"
-            >
-              + adicionar
-            </button>
-          }
-        >
-          <div className="space-y-2">
-            <datalist id="pdo-corr-nomes">
-              {(corregedores ?? []).map((c) => (
-                <option key={c.nome + c.matricula} value={c.nome}>
-                  {c.matricula}
-                </option>
-              ))}
-            </datalist>
-            <datalist id="pdo-corr-mats">
-              {(corregedores ?? []).filter((c) => c.matricula).map((c) => (
-                <option key={c.matricula + c.nome} value={c.matricula}>
-                  {c.nome}
-                </option>
-              ))}
-            </datalist>
-            {equipe.map((m, i) => (
-              <div key={i} className="grid gap-2 md:grid-cols-[1fr_1.4fr_1fr_auto]">
-                <input
-                  value={m.cargo}
-                  onChange={(e) => atualiza(setEquipe, i, "cargo", e.target.value)}
-                  placeholder="Cargo"
-                  className="input"
-                />
-                <input
-                  value={m.nome}
-                  list="pdo-corr-nomes"
-                  onChange={(e) => preencheMembro(i, "nome", e.target.value)}
-                  placeholder="Nome (selecione ou digite)"
-                  className="input"
-                />
-                <input
-                  value={m.matricula}
-                  list="pdo-corr-mats"
-                  onChange={(e) => preencheMembro(i, "matricula", e.target.value)}
-                  placeholder="Passaporte / Matrícula"
-                  className="input"
-                />
+        <Section title="3. Regiões e unidades fiscalizadas">
+          <textarea value={regioes} onChange={(e) => setRegioes(e.target.value)} rows={2} maxLength={2000} className="input" />
+        </Section>
 
-                <button
-                  type="button"
-                  disabled={equipe.length === 1}
-                  onClick={() => setEquipe((eq) => eq.filter((_, j) => j !== i))}
-                  className="rounded-md border border-border px-2 text-xs text-muted-foreground disabled:opacity-30"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
+        <Section title="4. Ocorrências, irregularidades ou situações observadas">
+          <textarea
+            value={ocorrencias}
+            onChange={(e) => setOcorrencias(e.target.value)}
+            rows={4}
+            maxLength={6000}
+            placeholder="Em branco sai como “Sem alteração.”"
+            className="input"
+          />
+        </Section>
+
+        <Section title="5. Abordagens realizadas e respectivas providências">
+          <textarea
+            value={abordagens}
+            onChange={(e) => setAbordagens(e.target.value)}
+            rows={4}
+            maxLength={6000}
+            placeholder="Em branco sai como “Sem alteração.”"
+            className="input"
+          />
         </Section>
 
         <Section
-          title="3. Identificação dos abordados (P1–P4)"
+          title="6. Policiais abordados (uso interno)"
           action={
-            abordados.length < 4 ? (
+            abordados.length < 20 ? (
               <button
                 type="button"
                 onClick={() => setAbordados((a) => [...a, { nome: "", matricula: "", cargo: "" }])}
@@ -650,10 +732,13 @@ function NovoPdoDialog({
             ) : null
           }
         >
+          <p className="text-xs text-muted-foreground">
+            Opcional. Não sai no Discord nem no PDF: serve para lançar o PDO na ficha funcional do policial e para
+            selecioná-lo ao gerar procedimento.
+          </p>
           <div className="space-y-2">
             {abordados.map((a, i) => (
-              <div key={i} className="grid gap-2 md:grid-cols-[auto_1.4fr_1fr_1fr_auto] md:items-center">
-                <span className="text-xs text-muted-foreground">P{i + 1}</span>
+              <div key={i} className="grid gap-2 md:grid-cols-[1.4fr_1fr_1fr_auto] md:items-center">
                 <input
                   value={a.nome}
                   onChange={(e) => atualiza(setAbordados, i, "nome", e.target.value)}
@@ -669,13 +754,14 @@ function NovoPdoDialog({
                 <input
                   value={a.cargo}
                   onChange={(e) => atualiza(setAbordados, i, "cargo", e.target.value)}
-                  placeholder="Cargo"
+                  placeholder="Posto / grad."
                   className="input"
                 />
                 <button
                   type="button"
                   disabled={abordados.length === 1}
                   onClick={() => setAbordados((v) => v.filter((_, j) => j !== i))}
+                  aria-label="Remover policial"
                   className="rounded-md border border-border px-2 text-xs text-muted-foreground disabled:opacity-30"
                 >
                   ×
@@ -685,62 +771,15 @@ function NovoPdoDialog({
           </div>
         </Section>
 
-        <Section title="4. Itens verificados">
-          <div className="space-y-2">
-            {ITENS.map((it, idx) => (
-              <div key={it.chave} className="grid gap-2 md:grid-cols-[1fr_180px_2fr] md:items-center">
-                <div className="text-sm">{it.label}</div>
-                <select
-                  value={itens[idx].estado}
-                  onChange={(e) =>
-                    setItens((v) =>
-                      v.map((x, i) => (i === idx ? { ...x, estado: e.target.value as any } : x)),
-                    )
-                  }
-                  className="input"
-                >
-                  {ESTADOS.map((s) => (
-                    <option key={s.v} value={s.v}>
-                      {s.l}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={itens[idx].observacao}
-                  onChange={(e) =>
-                    setItens((v) => v.map((x, i) => (i === idx ? { ...x, observacao: e.target.value } : x)))
-                  }
-                  placeholder="Observação"
-                  className="input"
-                />
-              </div>
-            ))}
-          </div>
-        </Section>
-
-        <Section title="5. Desfecho">
+        <Section title="7. Desfecho (uso interno)">
           <div className="space-y-1">
             {DESFECHOS.map((d) => (
               <label key={d.v} className="flex items-center gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="desfecho"
-                  checked={desfecho === d.v}
-                  onChange={() => setDesfecho(d.v)}
-                />
+                <input type="radio" name="desfecho" checked={desfecho === d.v} onChange={() => setDesfecho(d.v)} />
                 {d.l}
               </label>
             ))}
           </div>
-        </Section>
-
-        <Section title="6. Relato / observações">
-          <textarea
-            value={relato}
-            onChange={(e) => setRelato(e.target.value)}
-            rows={4}
-            className="input"
-          />
         </Section>
 
         {m.error && (
@@ -749,10 +788,16 @@ function NovoPdoDialog({
           </p>
         )}
 
-        <div className="flex items-center justify-between border-t border-border pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <div className="text-xs text-muted-foreground">
-            Ao salvar, o PDO será datado e assinado digitalmente por{" "}
-            <strong>{session?.profile?.nome}</strong> ({CARGO_LABEL[session?.cargo ?? ""] ?? session?.cargo}).
+            {faltando.length ? (
+              <>Falta preencher: {faltando.join(", ")}.</>
+            ) : (
+              <>
+                Ao salvar, o PDO será datado e assinado digitalmente por{" "}
+                <strong>{session?.profile?.nome}</strong> ({CARGO_LABEL[session?.cargo ?? ""] ?? session?.cargo}).
+              </>
+            )}
           </div>
           <div className="flex gap-2">
             <button
@@ -764,7 +809,7 @@ function NovoPdoDialog({
             </button>
             <button
               type="button"
-              disabled={!local.trim() || m.isPending}
+              disabled={faltando.length > 0 || m.isPending}
               onClick={() => m.mutate()}
               className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40"
             >
@@ -804,9 +849,63 @@ function VerPdoDialog({
 
   if (!pdo) return null;
   const abordados = Array.isArray(pdo.abordados) ? pdo.abordados : [];
+  const patrulhamento = (pdo.modelo ?? 1) >= 2;
+  const relatoPadrao = patrulhamento
+    ? [
+        pdo.ocorrencias?.trim() && `Ocorrências observadas: ${pdo.ocorrencias.trim()}`,
+        pdo.abordagens_texto?.trim() && `Abordagens e providências: ${pdo.abordagens_texto.trim()}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : (pdo.relato ?? "");
   return (
     <Modal title={pdo.numero} onClose={onClose} wide>
       <div className="space-y-4 text-sm">
+        {patrulhamento ? (
+          <>
+            <div className="grid gap-2 md:grid-cols-4">
+              <Info k="Data da realização">{dataPdo(pdo.abordagem_em)}</Info>
+              <Info k="Início">{horaPdo(pdo.abordagem_em)}</Info>
+              <Info k="Encerramento">{horaPdo(pdo.encerramento_em)}</Info>
+              <Info k="Desfecho">
+                <DesfechoBadge d={pdo.desfecho} />
+              </Info>
+            </div>
+            <Section title="Equipe corregedora">
+              <ul className="space-y-1 text-sm">
+                {FUNCOES_EQUIPE_PDO.map((f) => (
+                  <li key={f}>
+                    <span className="text-muted-foreground">{f}: </span>
+                    {membroPdo(membroPorFuncao(pdo, f))}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+            <Info k="Viatura empregada">{vtrPdo(pdo)}</Info>
+            <Section title="Regiões e unidades fiscalizadas">
+              <p className="whitespace-pre-wrap text-sm">{pdo.regioes || pdo.local}</p>
+            </Section>
+            <Section title="Ocorrências, irregularidades ou situações observadas">
+              <p className="whitespace-pre-wrap text-sm">{pdo.ocorrencias || "Sem alteração."}</p>
+            </Section>
+            <Section title="Abordagens realizadas e respectivas providências">
+              <p className="whitespace-pre-wrap text-sm">{pdo.abordagens_texto || "Sem alteração."}</p>
+            </Section>
+            {abordados.length > 0 && (
+              <Section title="Policiais abordados (uso interno)">
+                <ul className="space-y-1 text-sm">
+                  {abordados.map((a: any, i: number) => (
+                    <li key={i}>
+                      {[a.cargo, a.nome].filter(Boolean).join(" ")}
+                      {a.matricula && <span className="text-muted-foreground"> · {a.matricula}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            )}
+          </>
+        ) : (
+          <>
         <div className="grid gap-2 md:grid-cols-2">
           <Info k="Data/hora">{new Date(pdo.abordagem_em).toLocaleString("pt-BR")}</Info>
           <Info k="Local">{pdo.local}</Info>
@@ -868,6 +967,8 @@ function VerPdoDialog({
           <Section title="Relato">
             <p className="whitespace-pre-wrap text-sm">{pdo.relato}</p>
           </Section>
+        )}
+          </>
         )}
 
         <div className="rounded-md border border-border bg-surface-2 p-3 text-xs">
@@ -968,7 +1069,7 @@ function VerPdoDialog({
         <GerarProcedimentoDialog
           pdoId={id}
           abordados={abordados}
-          defaultRelato={pdo.relato ?? ""}
+          defaultRelato={relatoPadrao}
           defaultUnidade={pdo.vtr_unidade ?? ""}
           gerarFn={gerarFn}
           onClose={() => setGerando(false)}
@@ -1008,6 +1109,9 @@ function GerarProcedimentoDialog({
   const [selecionados, setSelecionados] = useState<number[]>([]);
   const [relato, setRelato] = useState(defaultRelato);
   const [unidade, setUnidade] = useState(defaultUnidade);
+  // Policiais que não estão na lista do PDO (ex.: PDO de patrulhamento sem abordados cadastrados).
+  const [manuais, setManuais] = useState<{ nome: string; matricula: string; cargo: string }[]>([]);
+  const manuaisValidos = manuais.filter((x) => x.nome.trim());
 
   const pool = useMemo(
     () =>
@@ -1034,11 +1138,14 @@ function GerarProcedimentoDialog({
           pdo_id: pdoId,
           relato,
           unidade: unidade || null,
-          denunciados: selecionados.map((i) => ({
-            nome: abordados[i].nome,
-            matricula: abordados[i].matricula ?? "",
-            cargo: abordados[i].cargo ?? "",
-          })),
+          denunciados: [
+            ...selecionados.map((i) => ({
+              nome: abordados[i].nome,
+              matricula: abordados[i].matricula ?? "",
+              cargo: abordados[i].cargo ?? "",
+            })),
+            ...manuaisValidos,
+          ],
         },
       }),
     onSuccess: (r) => onSuccess(r.denuncia_id, r.protocolo),
@@ -1087,7 +1194,11 @@ function GerarProcedimentoDialog({
 
           <div className="mt-2 max-h-60 overflow-y-auto rounded-md border border-border">
             {filtrados.length === 0 ? (
-              <div className="p-3 text-xs text-muted-foreground">Nenhum policial encontrado.</div>
+              <div className="p-3 text-xs text-muted-foreground">
+                {pool.length === 0
+                  ? "Nenhum policial cadastrado neste PDO — use “+ adicionar policial” abaixo."
+                  : "Nenhum policial encontrado."}
+              </div>
             ) : (
               filtrados.map((a: any) => {
                 const checked = selecionados.includes(a.i);
@@ -1114,6 +1225,49 @@ function GerarProcedimentoDialog({
           </div>
         </div>
 
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs uppercase tracking-wider text-muted-foreground">Outros policiais</span>
+            <button
+              type="button"
+              onClick={() => setManuais((v) => [...v, { nome: "", matricula: "", cargo: "" }])}
+              className="text-xs text-primary hover:underline"
+            >
+              + adicionar policial
+            </button>
+          </div>
+          {manuais.map((x, i) => (
+            <div key={i} className="grid gap-2 sm:grid-cols-[1.4fr_1fr_1fr_auto]">
+              <input
+                value={x.nome}
+                onChange={(e) => atualiza(setManuais, i, "nome", e.target.value)}
+                placeholder="Nome"
+                className="input"
+              />
+              <input
+                value={x.matricula}
+                onChange={(e) => atualiza(setManuais, i, "matricula", e.target.value)}
+                placeholder="Matrícula"
+                className="input"
+              />
+              <input
+                value={x.cargo}
+                onChange={(e) => atualiza(setManuais, i, "cargo", e.target.value)}
+                placeholder="Posto / grad."
+                className="input"
+              />
+              <button
+                type="button"
+                onClick={() => setManuais((v) => v.filter((_, j) => j !== i))}
+                aria-label="Remover policial"
+                className="rounded-md border border-border px-2 text-xs text-muted-foreground"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+
         <Field label="Unidade">
           <input value={unidade} onChange={(e) => setUnidade(e.target.value)} className="input" />
         </Field>
@@ -1130,7 +1284,7 @@ function GerarProcedimentoDialog({
             Cancelar
           </button>
           <button
-            disabled={selecionados.length === 0 || !relato.trim() || m.isPending}
+            disabled={selecionados.length + manuaisValidos.length === 0 || !relato.trim() || m.isPending}
             onClick={() => m.mutate()}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
           >
